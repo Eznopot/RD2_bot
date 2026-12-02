@@ -1,0 +1,86 @@
+{
+  "window_owner": "RandomDice",
+  "window_title": "Random Dice",
+  "capture_w": 1284,
+  "capture_h": 1902,
+  "threshold": 0.72,
+  "search_radius": 48,
+  "grid": {
+    "x": 360,
+    "y": 1045,
+    "w": 595,
+    "h": 357,
+    "rows": 3,
+    "cols": 5
+  },
+  "grid_off_x": -308,
+  "grid_off_y": -613,
+  "power_up": {
+    "row_y": 1790,
+    "x0": 259,
+    "dx": 191,
+    "count": 5,
+    "w": 151,
+    "h": 57
+  },
+  "points": {
+    "ad": {
+      "x": 949,
+      "y": 1603
+    },
+    "board_br": {
+      "x": 955,
+      "y": 1521
+    },
+    "board_tl": {
+      "x": 360,
+      "y": 1045
+    },
+    "close": {
+      "x": 96,
+      "y": 1785
+    },
+    "coop": {
+      "x": 642,
+      "y": 1441
+    },
+    "next": {
+      "x": 642,
+      "y": 1668
+    },
+    "powerup": {
+      "x": 450,
+      "y": 1855
+    },
+    "powerup_close": {
+      "x": 1076,
+      "y": 1507
+    },
+    "summon": {
+      "x": 642,
+      "y": 1649
+    }
+  },
+  "merge_mode": "drag",
+  "timings": {
+    "poll_ms": 250,
+    "summon_ms": 350,
+    "merge_ms": 250,
+    "upgrade_ms": 20000,
+    "click_pause_ms": 250,
+    "idle_wait_ms": 1500
+  },
+  "templates_dir": "templates",
+  "shots_dir": "shots",
+  "gesture": {
+    "hold_ms": 500,
+    "drag_steps": 15,
+    "drag_step_ms": 10,
+    "drop_pause_ms": 170,
+    "verify_ms": 240
+  },
+  "upgrade": {
+    "disabled": true,
+    "min_affordable": 5
+  }
+}

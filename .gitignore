@@ -1,0 +1,22 @@
+# Binaires compilés
+bin/
+
+# Captures, enregistrements et journaux générés par le bot
+shots/
+rec/
+logs/
+*.log
+
+# Fichiers de contrôle (verrou d'instance, pause, arrêt)
+bot.pid
+PAUSE
+STOP
+pause
+stop
+
+# macOS
+.DS_Store
+
+# Éditeurs
+.vscode/
+.idea/
