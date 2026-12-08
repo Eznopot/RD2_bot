@@ -123,10 +123,13 @@ static void rd2_cfstr(CFStringRef s, char *buf, size_t n) {
 		CFStringGetCString(s, buf, (CFIndex)n, kCFStringEncodingUTF8);
 }
 
-static int rd2_list_windows(rd2_win **out) {
-	CFArrayRef arr = CGWindowListCopyWindowInfo(
-		kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-		kCGNullWindowID);
+// all = 0 : uniquement les fenêtres affichées sur l'espace (Space) courant.
+// all = 1 : toutes les fenêtres, y compris réduites ou sur un autre Space.
+static int rd2_list_windows(rd2_win **out, int all) {
+	CGWindowListOption opt = all
+		? (kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements)
+		: (kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements);
+	CFArrayRef arr = CGWindowListCopyWindowInfo(opt, kCGNullWindowID);
 	if (!arr) { *out = NULL; return 0; }
 	CFIndex n = CFArrayGetCount(arr);
 	rd2_win *buf = calloc((size_t)n, sizeof(rd2_win));
@@ -322,6 +325,12 @@ static void rd2_drag_wiggle(double x, double y, int dist) {
 	if (src) CFRelease(src);
 }
 
+// État courant du bouton gauche, tous périphériques confondus. Ne nécessite
+// aucune autorisation (pas de tap d'événements).
+static int rd2_left_button_down(void) {
+	return CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) ? 1 : 0;
+}
+
 static int rd2_has_screen_access(void) { return CGPreflightScreenCaptureAccess() ? 1 : 0; }
 static int rd2_capture_available(void) { return rd2_resolve_wlci() != NULL ? 1 : 0; }
 static int rd2_has_event_access(void)  { return CGPreflightPostEventAccess() ? 1 : 0; }
@@ -332,6 +341,8 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"strings"
+	"unicode"
 	"unsafe"
 )
 
@@ -352,9 +363,20 @@ func (w Window) Rect() image.Rectangle {
 }
 
 // ListWindows énumère les fenêtres visibles à l'écran.
-func ListWindows() ([]Window, error) {
+func ListWindows() ([]Window, error) { return listWindows(false) }
+
+// ListAllWindows énumère toutes les fenêtres, y compris celles qui ne sont pas
+// affichées (réduites dans le Dock, sur un autre Space, derrière une app en
+// plein écran). Sert au diagnostic.
+func ListAllWindows() ([]Window, error) { return listWindows(true) }
+
+func listWindows(all bool) ([]Window, error) {
 	var out *C.rd2_win
-	n := C.rd2_list_windows(&out)
+	flag := C.int(0)
+	if all {
+		flag = 1
+	}
+	n := C.rd2_list_windows(&out, flag)
 	if n <= 0 || out == nil {
 		return nil, errors.New("mac: aucune fenêtre énumérable")
 	}
@@ -376,24 +398,47 @@ func ListWindows() ([]Window, error) {
 	return wins, nil
 }
 
-// FindWindow cherche une fenêtre dont le propriétaire contient ownerSub
-// (insensible à la casse) et, si titleSub n'est pas vide, dont le titre le contient.
+// FindWindow cherche une fenêtre dont le propriétaire contient ownerSub et, si
+// titleSub n'est pas vide, dont le titre le contient.
+//
+// La comparaison ignore la casse, les espaces et la ponctuation : selon la
+// version / la langue de l'installation, macOS nomme le propriétaire
+// « RandomDice », « RandomDice2 » ou « Random Dice 2 ». Les trois doivent
+// correspondre à la même config.
+//
 // Seules les fenêtres de couche 0 (fenêtres normales) sont considérées.
 func FindWindow(ownerSub, titleSub string) (Window, error) {
 	wins, err := ListWindows()
 	if err != nil {
 		return Window{}, err
 	}
+	if best, ok := pickWindow(wins, ownerSub, titleSub); ok {
+		return best, nil
+	}
+
+	// Rien à l'écran : on regarde si la fenêtre existe ailleurs pour donner un
+	// message utile plutôt qu'un simple « introuvable ».
+	if all, err := ListAllWindows(); err == nil {
+		if w, ok := pickWindow(all, ownerSub, titleSub); ok {
+			return Window{}, fmt.Errorf("mac: fenêtre %q trouvée (owner=%q) mais pas affichée à l'écran : "+
+				"elle est réduite, sur un autre bureau (Space) ou derrière une app en plein écran. "+
+				"Ramène-la sur le bureau courant", ownerSub, w.Owner)
+		}
+	}
+	return Window{}, fmt.Errorf("mac: fenêtre %q introuvable (vérifie `rd2cal windows` et le champ window_owner de config.json)", ownerSub)
+}
+
+func pickWindow(wins []Window, ownerSub, titleSub string) (Window, bool) {
 	var best *Window
 	for i := range wins {
 		w := &wins[i]
 		if w.Layer != 0 || w.W < 100 || w.H < 100 {
 			continue
 		}
-		if !containsFold(w.Owner, ownerSub) {
+		if !looseContains(w.Owner, ownerSub) {
 			continue
 		}
-		if titleSub != "" && !containsFold(w.Title, titleSub) {
+		if titleSub != "" && !looseContains(w.Title, titleSub) {
 			continue
 		}
 		if best == nil || w.W*w.H > best.W*best.H {
@@ -401,40 +446,25 @@ func FindWindow(ownerSub, titleSub string) (Window, error) {
 		}
 	}
 	if best == nil {
-		return Window{}, fmt.Errorf("mac: fenêtre %q introuvable", ownerSub)
+		return Window{}, false
 	}
-	return *best, nil
+	return *best, true
 }
 
-func containsFold(s, sub string) bool {
-	if sub == "" {
-		return true
-	}
-	if len(sub) > len(s) {
-		return false
-	}
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if equalFold(s[i:i+len(sub)], sub) {
-			return true
-		}
-	}
-	return false
+// looseContains indique si sub apparaît dans s, en ignorant la casse et tout
+// ce qui n'est pas une lettre ou un chiffre.
+func looseContains(s, sub string) bool {
+	return strings.Contains(normalizeName(s), normalizeName(sub))
 }
 
-func equalFold(a, b string) bool {
-	for i := 0; i < len(a); i++ {
-		ca, cb := a[i], b[i]
-		if 'A' <= ca && ca <= 'Z' {
-			ca += 'a' - 'A'
-		}
-		if 'A' <= cb && cb <= 'Z' {
-			cb += 'a' - 'A'
-		}
-		if ca != cb {
-			return false
+func normalizeName(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
 		}
 	}
-	return true
+	return b.String()
 }
 
 // CaptureWindow capture une fenêtre en pixels (donc 2x les points sur écran Retina).
@@ -466,6 +496,9 @@ func MouseLocation() (x, y float64) {
 	C.rd2_mouse_location(&cx, &cy)
 	return float64(cx), float64(cy)
 }
+
+// LeftButtonDown indique si le bouton gauche de la souris est enfoncé.
+func LeftButtonDown() bool { return C.rd2_left_button_down() != 0 }
 
 // Move déplace la souris.
 func Move(x, y float64) { C.rd2_move(C.double(x), C.double(y)) }

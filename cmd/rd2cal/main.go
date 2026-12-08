@@ -1,7 +1,7 @@
 // Commande rd2cal : calibration interactive du bot.
 //
 // Principe : on lance le jeu, on lance rd2cal, et pour chaque élément d'UI on
-// clique dessus dans le jeu puis on appuie sur Entrée. L'outil enregistre la
+// clique dessus dans le jeu (le clic est détecté directement). L'outil enregistre la
 // position (en pixels de capture) et découpe automatiquement un template PNG
 // autour du point, ce qui sert ensuite au bot à reconnaître l'élément.
 package main
@@ -44,7 +44,7 @@ func main() {
 
 	switch cmd := flag.Arg(0); cmd {
 	case "windows":
-		cmdWindows()
+		cmdWindows(cfg)
 	case "shot":
 		cmdShot(cfg)
 	case "set":
@@ -136,17 +136,45 @@ Commandes:
 	}
 }
 
-func cmdWindows() {
+func cmdWindows(cfg *config.Config) {
 	wins, err := mac.ListWindows()
 	if err != nil {
 		fatal("%v", err)
 	}
+	onScreen := map[uint32]bool{}
 	for _, w := range wins {
+		onScreen[w.ID] = true
 		if w.Layer != 0 || w.W < 100 {
 			continue
 		}
 		fmt.Printf("pid=%-6d %dx%d @%.0f,%.0f  owner=%-22s title=%q\n",
 			w.PID, int(w.W), int(w.H), w.X, w.Y, w.Owner, w.Title)
+	}
+
+	// Fenêtres non affichées (autre Space, réduites, derrière un plein écran) :
+	// on ne les liste que si elles ressemblent au jeu, sinon la liste est noyée.
+	if all, err := mac.ListAllWindows(); err == nil {
+		for _, w := range all {
+			if onScreen[w.ID] || w.Layer != 0 || w.W < 100 || w.H < 100 {
+				continue
+			}
+			if !strings.Contains(strings.ToLower(w.Owner), "dice") {
+				continue
+			}
+			fmt.Printf("pid=%-6d %dx%d @%.0f,%.0f  owner=%-22s title=%q  [HORS ÉCRAN]\n",
+				w.PID, int(w.W), int(w.H), w.X, w.Y, w.Owner, w.Title)
+		}
+	}
+
+	fmt.Println()
+	if w, err := mac.FindWindow(cfg.WindowOwner, ""); err == nil {
+		fmt.Printf("✓ jeu trouvé avec window_owner=%q : owner=%q %dx%d\n",
+			cfg.WindowOwner, w.Owner, int(w.W), int(w.H))
+	} else {
+		fmt.Printf("✗ %v\n", err)
+	}
+	if screen, events, _ := mac.Permission(); !screen || !events {
+		fmt.Printf("⚠ permissions du terminal : enregistrement écran=%v, accessibilité=%v\n", screen, events)
 	}
 }
 
@@ -178,21 +206,10 @@ func cmdSet(cfg *config.Config, dir, name string) {
 	}
 	b := newBot(cfg)
 
-	fmt.Printf("\n→ Clique sur « %s »\n  (%s)\n", name, config.KnownElements[name])
-	fmt.Print("  Puis appuie sur Entrée ici... ")
-	waitEnter()
+	fmt.Printf("\n→ Clique sur « %s » dans le jeu\n  (%s)\n", name, config.KnownElements[name])
+	fmt.Print("  (ou, sans quitter ce terminal, place la souris dessus et appuie sur Entrée)\n")
 
-	f, err := b.Capture()
-	if err != nil {
-		fatal("%v", err)
-	}
-	mx, my := mac.MouseLocation()
-	cx := int((mx - b.Win.X) * b.Scale)
-	cy := int((my - b.Win.Y) * b.Scale)
-
-	if cx < 0 || cy < 0 || cx >= f.Gray.W || cy >= f.Gray.H {
-		fatal("le clic (%.0f,%.0f) est hors de la fenêtre du jeu — recommence", mx, my)
-	}
+	f, cx, cy := waitPointInGame(b)
 
 	cfg.Points[name] = config.Point{X: cx, Y: cy}
 	if err := saveTemplateFor(cfg, f, name, cx, cy); err != nil {
@@ -982,12 +999,72 @@ func cmdClick(cfg *config.Config, name string) {
 	b.Click(p)
 }
 
-func waitEnter() {
-	sc := bufio.NewScanner(os.Stdin)
-	for sc.Scan() {
-		if strings.TrimSpace(sc.Text()) == "" {
-			return
+// waitPointInGame attend que l'utilisateur désigne un point du jeu, et renvoie
+// une capture prise AVANT le clic ainsi que le point en pixels de capture.
+//
+// Deux façons de désigner le point :
+//   - cliquer dedans : le clic est détecté directement, sans repasser par le
+//     terminal. C'est indispensable : lire la souris au moment de l'appui sur
+//     Entrée donnait la position du terminal (il faut cliquer dessus pour lui
+//     rendre le focus), d'où un « clic hors de la fenêtre » systématique ;
+//   - survoler le point sans cliquer, le terminal gardant le focus, puis Entrée.
+//
+// La capture de référence est celle qui précède le clic : le jeu réagit au clic
+// (changement d'écran), et le template découpé doit montrer le bouton lui-même.
+func waitPointInGame(b *game.Bot) (*game.Frame, int, int) {
+	enter := make(chan struct{}, 1)
+	go func() {
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			enter <- struct{}{}
 		}
+	}()
+
+	inGame := func(mx, my float64) (int, int, bool) {
+		cx := int((mx - b.Win.X) * b.Scale)
+		cy := int((my - b.Win.Y) * b.Scale)
+		ok := mx >= b.Win.X && my >= b.Win.Y && mx < b.Win.X+b.Win.W && my < b.Win.Y+b.Win.H
+		return cx, cy, ok
+	}
+
+	var last *game.Frame
+	var lastAt time.Time
+	wasDown := mac.LeftButtonDown()
+	for {
+		// Capture glissante : on garde toujours une image récente d'avant le clic.
+		if time.Since(lastAt) > 300*time.Millisecond {
+			if _, err := b.RefreshWindow(); err != nil {
+				fatal("%v", err)
+			}
+			f, err := b.Capture()
+			if err != nil {
+				fatal("%v", err)
+			}
+			last, lastAt = f, time.Now()
+		}
+
+		select {
+		case <-enter:
+			mx, my := mac.MouseLocation()
+			cx, cy, ok := inGame(mx, my)
+			if !ok || cx >= last.Gray.W || cy >= last.Gray.H {
+				fmt.Printf("  la souris (%.0f,%.0f) n'est pas sur le jeu — place-la sur l'élément puis Entrée, ou clique dessus\n", mx, my)
+				continue
+			}
+			return last, cx, cy
+		default:
+		}
+
+		down := mac.LeftButtonDown()
+		if down && !wasDown {
+			mx, my := mac.MouseLocation()
+			if cx, cy, ok := inGame(mx, my); ok && cx < last.Gray.W && cy < last.Gray.H {
+				return last, cx, cy
+			}
+			// Clic ailleurs (typiquement : retour au terminal) : ignoré.
+		}
+		wasDown = down
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

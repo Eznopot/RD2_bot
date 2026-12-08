@@ -22,10 +22,13 @@ fusions de dés identiques, retour au lobby, et recommence.
 ## Prérequis
 
 1. Random Dice 2 installé et **connecté** (l'écran de login doit être passé).
-2. Autorisations macOS accordées au terminal (Warp/Terminal), dans
+2. Autorisations macOS accordées au terminal (Warp/Terminal/iTerm2), dans
    *Réglages Système > Confidentialité et sécurité* :
    - **Enregistrement de l'écran** (capture de la fenêtre)
    - **Accessibilité** (injection des clics)
+
+   Relance complètement le terminal (Cmd+Q) après avoir coché les cases : macOS
+   n'applique les nouvelles autorisations qu'au démarrage de l'app.
 3. Go 1.26+
 
 ```bash
@@ -34,15 +37,28 @@ go build -o bin/rd2bot ./cmd/rd2bot
 go build -o bin/rd2rec ./cmd/rd2rec   # optionnel : enregistreur
 ```
 
+### « fenêtre introuvable » ?
+
+`./bin/rd2cal windows` liste les fenêtres et indique si la config trouve le jeu.
+
+- Le nom du propriétaire varie selon l'installation (`RandomDice`,
+  `Random Dice 2`…) : la recherche ignore la casse, les espaces et la
+  ponctuation, donc `window_owner: "RandomDice"` couvre tous les cas.
+- Une fenêtre marquée `[HORS ÉCRAN]` existe mais n'est pas sur le bureau
+  courant : jeu réduit dans le Dock, sur un autre Space, ou terminal en **plein
+  écran** (une app en plein écran a son propre Space, le jeu n'y est pas visible).
+  Mets le terminal et le jeu côte à côte sur le même bureau.
+
 ## Mise en route (calibration, une seule fois)
 
 Lance le jeu, mets-toi sur le **lobby**, puis :
 
 ```bash
-# 1) vérifier que la fenêtre du jeu est trouvée
+# 1) vérifier que la fenêtre du jeu est trouvée (ligne « ✓ jeu trouvé »)
 ./bin/rd2cal windows
 
-# 2) enregistrer les points d'UI (clique dans le jeu, puis Entrée)
+# 2) enregistrer les points d'UI : clique sur l'élément dans le jeu, le clic
+#    est détecté tout seul (ou survole-le et appuie sur Entrée dans le terminal)
 ./bin/rd2cal set coop       # bouton Co-op du lobby
 ./bin/rd2cal set ad         # bouton « Watch Ad »
 ./bin/rd2cal set next       # bouton jaune de fin de partie (« Return to Lobby »)
