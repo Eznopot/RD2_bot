@@ -256,6 +256,67 @@ servir de point de départ : copie-la dans `config.json`.
 > est sur un écran non-Retina, le bot divise tout par deux automatiquement —
 > ces valeurs servent de référence, il ne faut pas les changer à la main.
 
+## Mode Android (pilotage par ADB)
+
+Par défaut le bot pilote la fenêtre macOS. Avec `-adb`, il pilote un téléphone
+Android branché en USB : capture par `screencap`, gestes par `input`.
+
+### Prérequis
+
+- `adb` installé : `brew install android-platform-tools` (le dossier
+  `platform-tools` d'Android Studio est aussi détecté automatiquement)
+- débogage USB activé sur le téléphone, ordinateur autorisé
+- **Android 9 ou plus** : la fusion utilise `input motionevent` (appui maintenu).
+  Sans lui, le bot le signale au démarrage et les fusions ne fonctionnent pas.
+
+```bash
+adb devices                              # doit lister l'appareil en « device »
+./bin/rd2bot -adb -v
+./bin/rd2bot -adb -serial ABCD1234 -v    # si plusieurs appareils
+```
+
+### ⚠️ Il faut recalibrer pour le téléphone
+
+Les coordonnées de `config.json` sont calibrées pour la fenêtre macOS
+(642×951 points, ratio 0,68). Un téléphone a un ratio très différent (~0,45) :
+la mise à l'échelle automatique ne suffit pas, les points tombent à côté.
+
+Utilise donc un dossier dédié, avec sa propre configuration :
+
+```bash
+mkdir -p ~/rd2phone
+./bin/rd2cal -adb -dir ~/rd2phone shot            # capture du téléphone
+./bin/rd2cal -adb -dir ~/rd2phone put summon 540 2081
+./bin/rd2cal -adb -dir ~/rd2phone put coop 540 1440
+./bin/rd2bot -adb -dir ~/rd2phone -v
+```
+
+`rd2cal -adb` accepte les commandes basées sur la capture (`shot`, `put`,
+`probe`, `board`, `pairs`, `summon`, `tapcell`, `drag`, `targets`). Les
+commandes intrinsèquement macOS (`windows`, `set`, `hotkey`) sont refusées avec
+un message explicite : sur un téléphone, on relève les coordonnées sur la
+capture puis on les saisit avec `put`.
+
+Le plateau reste ancré au bouton Summon, donc `grid_off_x` / `grid_off_y` sont
+les deux valeurs à ajuster à la main pour une nouvelle taille d'écran.
+
+### Performances
+
+`adb exec-out screencap` coûte 200 à 400 ms par image, contre ~50 ms pour une
+capture de fenêtre macOS. La boucle est donc plus lente : monte
+`timings.poll_ms` à 500 et, si des fusions sont manquées, `gesture.hold_ms`.
+
+Les gestes sont envoyés en **une seule commande shell** (les pauses sont
+exécutées sur le téléphone) : sinon chaque pas du glissement coûterait un
+aller-retour adb, soit plusieurs secondes par fusion.
+
+### Ce qui n'est pas couvert
+
+- Calibration interactive : `rd2cal set` (clic dans le jeu) est macOS uniquement,
+  il faut passer par `shot` + `put` sur téléphone.
+- `rd2rec` reste macOS uniquement.
+- Plusieurs appareils : fonctionne via `-serial`, mais non testé en profondeur.
+
 ## Limites connues
 
 - Ne recharge pas les tickets (pas de gestion de la pub) → nombre de parties

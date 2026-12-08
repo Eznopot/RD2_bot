@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"rd2bot/internal/config"
-	"rd2bot/internal/mac"
+	"rd2bot/internal/device"
 	"rd2bot/internal/vision"
 )
 
@@ -39,14 +39,14 @@ type Frame struct {
 // adapter seuils et templates à la résolution réellement capturée.
 const RefWidth = 1284
 
-// Bot pilote la fenêtre du jeu.
+// Bot pilote la cible : une fenêtre macOS ou un appareil Android (ADB).
 type Bot struct {
-	Cfg   *config.Config
-	Win   mac.Window
-	Tpls  map[string][]*vision.Template
-	Scale float64 // pixels de capture par point écran (2.0 sur Retina, 1.0 sinon)
-	// PxScale est le rapport entre la largeur capturée et RefWidth. Il vaut 1
-	// sur un écran Retina et 0.5 si la fenêtre est sur un écran non-Retina.
+	Cfg  *config.Config
+	Dev  device.Device
+	Tpls map[string][]*vision.Template
+	// PxScale est le rapport entre la largeur capturée et RefWidth : 1 pour une
+	// capture de 1284 px de large, 0.5 pour 642 px. Il sert à corriger les seuils
+	// exprimés en pixels et la taille des templates.
 	PxScale float64
 	// Debug, si non nil, reçoit les messages de diagnostic de la fusion.
 	Debug func(format string, args ...any)
@@ -63,9 +63,19 @@ type hit struct {
 	At    time.Time
 }
 
-// New prépare le bot : il localise la fenêtre et charge les templates.
+// New prépare le bot sur une fenêtre macOS.
 func New(cfg *config.Config) (*Bot, error) {
-	b := &Bot{Cfg: cfg, Tpls: map[string][]*vision.Template{}, lastHit: map[string]hit{}}
+	dev, err := device.NewMac(cfg.WindowOwner, cfg.WindowTitle)
+	if err != nil {
+		return nil, err
+	}
+	return NewWith(cfg, dev)
+}
+
+// NewWith prépare le bot sur une cible quelconque : fenêtre macOS ou appareil
+// Android piloté par ADB. Toute la logique de jeu est indépendante de la cible.
+func NewWith(cfg *config.Config, dev device.Device) (*Bot, error) {
+	b := &Bot{Cfg: cfg, Dev: dev, Tpls: map[string][]*vision.Template{}, lastHit: map[string]hit{}}
 	if err := b.Locate(); err != nil {
 		return nil, err
 	}
@@ -76,10 +86,10 @@ func New(cfg *config.Config) (*Bot, error) {
 // captureWithRetry capture une fenêtre en réessayant quelques fois : la capture
 // échoue parfois transitoirement (fenêtre en cours de redessin, réveil d'écran).
 // Sans réessai, le bot s'arrêtait complètement au démarrage.
-func (b *Bot) captureWithRetry(id uint32) (*image.RGBA, error) {
+func (b *Bot) captureWithRetry() (*image.RGBA, error) {
 	var lastErr error
 	for attempt := 0; attempt < 4; attempt++ {
-		img, err := mac.CaptureWindow(id)
+		img, err := b.Dev.Capture()
 		if err == nil && img != nil {
 			return img, nil
 		}
@@ -87,7 +97,7 @@ func (b *Bot) captureWithRetry(id uint32) (*image.RGBA, error) {
 		time.Sleep(250 * time.Millisecond)
 	}
 	if lastErr == nil {
-		lastErr = fmt.Errorf("mac: capture de la fenêtre %d impossible", id)
+		lastErr = fmt.Errorf("game: capture impossible")
 	}
 	return nil, lastErr
 }
@@ -99,12 +109,15 @@ func (b *Bot) captureWithRetry(id uint32) (*image.RGBA, error) {
 // permet de lancer l'app n'importe où, sur n'importe quel écran, sans jamais
 // régler une position à la main.
 func (b *Bot) RefreshWindow() (bool, error) {
-	w, err := mac.FindWindow(b.Cfg.WindowOwner, "")
-	if err != nil {
+	beforeX, beforeY, beforeW, beforeH := b.Dev.Bounds()
+	beforeCW, beforeCH := b.Dev.CaptureSize()
+	if err := b.Dev.Refresh(); err != nil {
 		return false, err
 	}
-	if w.ID == b.Win.ID && w.X == b.Win.X && w.Y == b.Win.Y &&
-		w.W == b.Win.W && w.H == b.Win.H {
+	x, y, w, h := b.Dev.Bounds()
+	cw, ch := b.Dev.CaptureSize()
+	if x == beforeX && y == beforeY && w == beforeW && h == beforeH &&
+		cw == beforeCW && ch == beforeCH {
 		return false, nil
 	}
 
@@ -113,8 +126,7 @@ func (b *Bot) RefreshWindow() (bool, error) {
 		return false, err
 	}
 	if b.PxScale != oldPx {
-		// La résolution de capture a changé (fenêtre passée sur un autre écran) :
-		// les templates doivent être remis à l'échelle.
+		// La résolution de capture a changé : les templates doivent suivre.
 		b.LoadTemplates()
 	}
 	return true, nil
@@ -122,26 +134,13 @@ func (b *Bot) RefreshWindow() (bool, error) {
 
 // Locate (re)trouve la fenêtre du jeu et calcule le facteur d'échelle.
 func (b *Bot) Locate() error {
-	w, err := mac.FindWindow(b.Cfg.WindowOwner, "")
+	if err := b.Dev.Refresh(); err != nil {
+		return err
+	}
+	img, err := b.captureWithRetry()
 	if err != nil {
 		return err
 	}
-	if b.Cfg.WindowTitle != "" && !strings.Contains(w.Title, b.Cfg.WindowTitle) {
-		if w2, err2 := mac.FindWindow(b.Cfg.WindowOwner, b.Cfg.WindowTitle); err2 == nil {
-			w = w2
-		}
-	}
-	b.Win = w
-
-	img, err := b.captureWithRetry(w.ID)
-	if err != nil {
-		return err
-	}
-	scale := float64(img.Bounds().Dx()) / w.W
-	if scale <= 0 {
-		scale = 1
-	}
-	b.Scale = scale
 
 	// Adaptation à la résolution réellement capturée : les coordonnées de la
 	// config sont ramenées à la taille courante, et PxScale sert à corriger les
@@ -219,7 +218,7 @@ func (b *Bot) LoadTemplates() {
 
 // Capture prend une capture de la fenêtre et la convertit en gris.
 func (b *Bot) Capture() (*Frame, error) {
-	img, err := mac.CaptureWindow(b.Win.ID)
+	img, err := b.Dev.Capture()
 	if err != nil {
 		return nil, err
 	}
@@ -227,17 +226,16 @@ func (b *Bot) Capture() (*Frame, error) {
 	return &Frame{RGBA: img, Gray: vision.FromRGBA(img), At: time.Now()}, nil
 }
 
-// ToScreen convertit un point de la capture en coordonnées écran (points).
+// ToScreen convertit un point de la capture en coordonnée d'entrée de la cible
+// (points écran pour macOS, pixels écran pour Android).
 func (b *Bot) ToScreen(p config.Point) (float64, float64) {
-	sx := float64(p.X) / b.Scale
-	sy := float64(p.Y) / b.Scale
-	return b.Win.X + sx, b.Win.Y + sy
+	return b.Dev.ToInput(p.X, p.Y)
 }
 
 // Click clique sur un point exprimé en pixels de capture.
 func (b *Bot) Click(p config.Point) {
 	x, y := b.ToScreen(p)
-	mac.Tap(x, y)
+	b.Dev.Tap(x, y)
 }
 
 // ClickPoint clique sur un élément calibré.
@@ -259,7 +257,7 @@ func (b *Bot) ClickCapture(x, y int) {
 func (b *Bot) DragPoint(from, to config.Point) {
 	x1, y1 := b.ToScreen(from)
 	x2, y2 := b.ToScreen(to)
-	mac.Drag(x1, y1, x2, y2, 14)
+	b.Dev.Drag(x1, y1, x2, y2, 14)
 }
 
 // templatesOf renvoie les templates d'un nom (exact, puis préfixés).

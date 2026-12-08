@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"rd2bot/internal/config"
+	"rd2bot/internal/device"
 	"rd2bot/internal/game"
 	"rd2bot/internal/mac"
 )
@@ -26,6 +27,8 @@ type options struct {
 	verbose  bool
 	duration time.Duration
 	dir      string
+	adb      bool
+	serial   string
 }
 
 func main() {
@@ -34,6 +37,8 @@ func main() {
 	flag.BoolVar(&opt.verbose, "v", false, "journal détaillé")
 	flag.DurationVar(&opt.duration, "duration", 0, "durée max (ex: 8h), 0 = illimité")
 	flag.StringVar(&opt.dir, "dir", ".", "dossier de travail")
+	flag.BoolVar(&opt.adb, "adb", false, "piloter un appareil Android via adb au lieu d'une fenêtre macOS")
+	flag.StringVar(&opt.serial, "serial", "", "numéro de série adb (si plusieurs appareils connectés)")
 	flag.Parse()
 
 	cfg, err := config.Load(opt.dir)
@@ -43,10 +48,6 @@ func main() {
 	cfg.TemplatesDir = filepath.Join(opt.dir, cfg.TemplatesDir)
 	cfg.ShotsDir = filepath.Join(opt.dir, cfg.ShotsDir)
 
-	if err := checkPermissions(); err != nil {
-		fatal("%v", err)
-	}
-
 	// Instance unique : un second lancement doit être refusé explicitement,
 	// sinon les deux bots se disputent la souris et le nouveau semble inactif.
 	if err := acquireLock(opt.dir); err != nil {
@@ -54,24 +55,50 @@ func main() {
 	}
 	defer releaseLock(opt.dir)
 
-	bot, err := game.New(cfg)
-	if err != nil {
-		// La capture de fenêtre peut échouer transitoirement au démarrage : on
-		// réessaie au lieu d'abandonner, sinon une nuit de farm est perdue.
-		for attempt := 1; attempt <= 3 && err != nil; attempt++ {
-			logf("démarrage impossible (%v) — nouvel essai %d/3", err, attempt)
-			time.Sleep(2 * time.Second)
-			bot, err = game.New(cfg)
+	// Choix de la cible : fenêtre macOS (défaut) ou appareil Android via adb.
+	createBot := func() (*game.Bot, error) {
+		if opt.adb {
+			dev, err := device.NewADB(opt.serial)
+			if err != nil {
+				return nil, err
+			}
+			if !dev.MotionEvents() {
+				logf("ATTENTION: `input motionevent` indisponible (Android 9+ requis) — " +
+					"la détection des cibles de fusion ne fonctionnera pas")
+			}
+			return game.NewWith(cfg, dev)
 		}
+		if err := checkPermissions(); err != nil {
+			return nil, err
+		}
+		dev, err := device.NewMac(cfg.WindowOwner, cfg.WindowTitle)
+		if err != nil {
+			return nil, err
+		}
+		return game.NewWith(cfg, dev)
+	}
+
+	bot, err := createBot()
+	// La cible peut être momentanément indisponible au démarrage (fenêtre en
+	// cours de redessin, appareil adb encore en énumération) : on réessaie au
+	// lieu d'abandonner, sinon une nuit de farm est perdue.
+	for attempt := 1; attempt <= 3 && err != nil; attempt++ {
+		logf("démarrage impossible (%v) — nouvel essai %d/3", err, attempt)
+		time.Sleep(2 * time.Second)
+		bot, err = createBot()
 	}
 	if err != nil {
+		if opt.adb {
+			fatal("appareil Android introuvable: %v\n"+
+				"Vérifie `adb devices` (débogage USB activé et ordinateur autorisé sur le téléphone).", err)
+		}
 		fatal("jeu introuvable: %v\nLance Random Dice 2 puis réessaie.", err)
 	}
 	if opt.verbose {
 		bot.Debug = func(format string, args ...any) { logf(format, args...) }
 	}
-	logf("fenêtre: %q %dx%d @%.0f,%.0f (échelle capture %.1fx)",
-		bot.Win.Title, int(bot.Win.W), int(bot.Win.H), bot.Win.X, bot.Win.Y, bot.Scale)
+	cw, ch := bot.Dev.CaptureSize()
+	logf("cible: %s — capture %dx%d", bot.Dev.Name(), cw, ch)
 	logf("templates: %-2d éléments calibrés, seuil %.2f", len(bot.Tpls), cfg.Threshold)
 	if len(cfg.Points) == 0 {
 		logf("ATTENTION: aucun point calibré — lance `go run ./cmd/rd2cal set summon`")
@@ -223,8 +250,8 @@ func (r *runner) tick() error {
 		if moved, err := r.bot.RefreshWindow(); err != nil {
 			logf("fenêtre introuvable: %v", err)
 		} else if moved {
-			logf("fenêtre recalée : %dx%d @%.0f,%.0f (échelle %.1fx)",
-				int(r.bot.Win.W), int(r.bot.Win.H), r.bot.Win.X, r.bot.Win.Y, r.bot.Scale)
+			cw, ch := r.bot.Dev.CaptureSize()
+			logf("cible recalée : %s — capture %dx%d", r.bot.Dev.Name(), cw, ch)
 		}
 	}
 

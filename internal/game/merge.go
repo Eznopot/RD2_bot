@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"rd2bot/internal/config"
-	"rd2bot/internal/mac"
 	"rd2bot/internal/vision"
 )
 
@@ -78,7 +77,7 @@ func (b *Bot) MergeViaHighlight(g config.Grid, source Cell) (Cell, bool, error) 
 	// On appuie IMMÉDIATEMENT après la capture, puis on calcule l'occupation
 	// pendant le maintien : sinon la lecture des dés (100-150 ms) s'intercale
 	// entre l'image et le clic, et le plateau a le temps de changer.
-	mac.MouseDown(sx, sy)
+	b.Dev.Press(sx, sy)
 
 	occupied := make(map[[2]int]bool, len(cells))
 	for _, d := range b.ReadBoardIn(before, g, 20, 10) {
@@ -89,11 +88,11 @@ func (b *Bot) MergeViaHighlight(g config.Grid, source Cell) (Cell, bool, error) 
 
 	during, err := b.Capture()
 	if err != nil {
-		mac.WiggleRelease(sx, sy, wiggleDist)
+		b.Dev.WiggleRelease(sx, sy, wiggleDist)
 		return Cell{}, false, err
 	}
 	targets := MergeableCells(before, during, cells, source, occupied)
-	mac.WiggleRelease(sx, sy, wiggleDist)
+	b.Dev.WiggleRelease(sx, sy, wiggleDist)
 	if err != nil {
 		return Cell{}, false, err
 	}
@@ -125,9 +124,9 @@ func (b *Bot) MergeViaHighlight(g config.Grid, source Cell) (Cell, bool, error) 
 	// effet » qui revenaient en masse).
 	time.Sleep(400 * time.Millisecond)
 
-	mac.MouseDown(sx, sy)
+	b.Dev.Press(sx, sy)
 	time.Sleep(time.Duration(gest.GrabMS) * time.Millisecond)
-	mac.DragHeld(sx, sy, tx, ty, gest.DragSteps, gest.DragStepMS, gest.DropPauseMS)
+	b.Dev.DragHeld(sx, sy, tx, ty, gest.DragSteps, gest.DragStepMS, gest.DropPauseMS)
 
 	// Vérification locale : après une fusion, la case source devient vide.
 	time.Sleep(time.Duration(gest.VerifyMS) * time.Millisecond)
@@ -265,7 +264,7 @@ func (b *Bot) CancelPoint(g config.Grid) config.Point {
 func (b *Bot) CancelDrag(sx, sy float64, g config.Grid) {
 	cp := b.CancelPoint(g)
 	cx, cy := b.ToScreen(cp)
-	mac.DragHeld(sx, sy, cx, cy, 6, 12, 60)
+	b.Dev.DragHeld(sx, sy, cx, cy, 6, 12, 60)
 }
 
 // centerOf renvoie le centre d'une case en pixels de capture.

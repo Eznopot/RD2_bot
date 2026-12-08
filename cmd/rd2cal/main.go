@@ -20,13 +20,22 @@ import (
 	"time"
 
 	"rd2bot/internal/config"
+	"rd2bot/internal/device"
 	"rd2bot/internal/game"
 	"rd2bot/internal/mac"
 	"rd2bot/internal/vision"
 )
 
+// Mode de cible, choisi par les drapeaux -adb / -serial.
+var (
+	adbMode   bool
+	adbSerial string
+)
+
 func main() {
 	dir := flag.String("dir", ".", "dossier de travail (config.json, templates/, shots/)")
+	flag.BoolVar(&adbMode, "adb", false, "cibler un appareil Android via adb au lieu de la fenêtre macOS")
+	flag.StringVar(&adbSerial, "serial", "", "numéro de série adb (si plusieurs appareils)")
 	flag.Usage = usage
 	flag.Parse()
 
@@ -44,10 +53,12 @@ func main() {
 
 	switch cmd := flag.Arg(0); cmd {
 	case "windows":
+		requireMac("windows")
 		cmdWindows(cfg)
 	case "shot":
 		cmdShot(cfg)
 	case "set":
+		requireMac("set")
 		if flag.NArg() < 2 {
 			fatal("usage: rd2cal set <element>")
 		}
@@ -83,6 +94,7 @@ func main() {
 	case "highlight":
 		cmdHighlight(cfg, flag.Args()[1:])
 	case "hotkey":
+		requireMac("hotkey")
 		mac.PressToggleHotkey()
 		fmt.Println("raccourci Ctrl+Alt+Cmd+T envoyé")
 	case "targets":
@@ -102,6 +114,7 @@ func main() {
 }
 
 func usage() {
+	fmt.Fprintln(os.Stderr, "Mode cible : -adb (téléphone Android via adb) | par défaut : fenêtre macOS")
 	fmt.Fprintf(os.Stderr, `rd2cal — calibration du bot Random Dice 2
 
 Commandes:
@@ -179,11 +192,33 @@ func cmdWindows(cfg *config.Config) {
 }
 
 func newBot(cfg *config.Config) *game.Bot {
+	if adbMode {
+		dev, err := device.NewADB(adbSerial)
+		if err != nil {
+			fatal("appareil Android introuvable: %v\nVérifie `adb devices`.", err)
+		}
+		b, err := game.NewWith(cfg, dev)
+		if err != nil {
+			fatal("initialisation impossible: %v", err)
+		}
+		return b
+	}
 	b, err := game.New(cfg)
 	if err != nil {
 		fatal("jeu introuvable: %v\nLance Random Dice 2 puis réessaie.", err)
 	}
 	return b
+}
+
+// requireMac refuse les commandes intrinsèquement liées à macOS : capture de
+// fenêtre, position de la souris, raccourci clavier global.
+func requireMac(cmd string) {
+	if !adbMode {
+		return
+	}
+	fatal("« %s » est une commande macOS : elle n'a pas de sens en mode -adb.\n"+
+		"Pour calibrer un téléphone : `rd2cal shot` pour la capture, puis "+
+		"`rd2cal put <element> <x> <y>` avec les coordonnées relevées dessus.", cmd)
 }
 
 func cmdShot(cfg *config.Config) {
@@ -196,8 +231,8 @@ func cmdShot(cfg *config.Config) {
 	if err != nil {
 		fatal("%v", err)
 	}
-	fmt.Printf("capture %dx%d (échelle %.1fx) -> %s\n",
-		f.RGBA.Bounds().Dx(), f.RGBA.Bounds().Dy(), b.Scale, path)
+	fmt.Printf("capture %dx%d sur %s -> %s\n",
+		f.RGBA.Bounds().Dx(), f.RGBA.Bounds().Dy(), b.Dev.Name(), path)
 }
 
 func cmdSet(cfg *config.Config, dir, name string) {
@@ -1021,9 +1056,9 @@ func waitPointInGame(b *game.Bot) (*game.Frame, int, int) {
 	}()
 
 	inGame := func(mx, my float64) (int, int, bool) {
-		cx := int((mx - b.Win.X) * b.Scale)
-		cy := int((my - b.Win.Y) * b.Scale)
-		ok := mx >= b.Win.X && my >= b.Win.Y && mx < b.Win.X+b.Win.W && my < b.Win.Y+b.Win.H
+		bx, by, bw, bh := b.Dev.Bounds()
+		cx, cy := b.Dev.ToCapture(mx, my)
+		ok := mx >= bx && my >= by && mx < bx+bw && my < by+bh
 		return cx, cy, ok
 	}
 
